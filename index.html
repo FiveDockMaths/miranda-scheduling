@@ -1492,7 +1492,27 @@ function termBreakWeekCount(tb){
 function studentTermBreakCredits(tb, studentId){
   const student=findStudent(studentId);
   if(!student || !tb) return 0;
-  return (student.sessionsPerWeek||0) * termBreakWeekCount(tb);
+  return (student.sessionsPerWeek||0) * Math.max(0, termBreakWeekCount(tb) - termBreakHeldWeeks(tb, student));
+}
+// Whole summer weeks a child is on an approved hold (Nov 2026, per Allie — found with Keira Peng's
+// 21 Dec–3 Jan hold): a week where every Mon–Fri day inside the summer period is held doesn't add to
+// their summer allowance, so those weeks can't later come back as make-up credits. A part-week hold
+// changes nothing. Same rule as send-enrollment-request-email's summer note.
+function termBreakHeldWeeks(tb, student){
+  if(!student || !(student.holds||[]).length) return 0;
+  const startKey=toKey(tb.startDate), endKey=toKey(tb.endDate);
+  let weeks=0;
+  for(let m=getMonday(new Date(startKey)); toKey(m)<=endKey; m=addDays(m,7)){
+    let days=0, held=0;
+    for(let i=0;i<5;i++){
+      const d=addDays(m,i), k=toKey(d);
+      if(k<startKey || k>endKey) continue;
+      days++;
+      if((student.holds||[]).some(function(h){ return toKey(h.start)<=k && k<=toKey(h.end); })) held++;
+    }
+    if(days && held===days) weeks++;
+  }
+  return weeks;
 }
 // Every non-cancelled summer session this student has on the books within this break's own date
 // range — recurring-generated or singular, doesn't matter, they draw from the same tally.
@@ -13363,8 +13383,18 @@ function isLatestGroupSeq(groupName, seq){ return groupFetchSeq[groupName]===seq
 // so this can never truncate silently again, no matter how large any of them grow.
 function fetchTablePaginated(name, sel){
   const PAGE=1000;
+  // Always page in a fixed order (Nov 2026). Without one, Postgres is free to return rows in any
+  // order per request, so across pages a row can be skipped or repeated — and recently UPDATED rows
+  // (e.g. a session a parent just cancelled) are exactly the ones that move. That made a front desk
+  // tab occasionally not see a parent's cancellation, decide the week was missing that session, and
+  // book it straight back in (found via Keira Peng, 2 Dec: 15 cancelled sessions re-booked on 23 and
+  // 27 Nov). Ordered by id where the table has one, otherwise by every selected column.
+  const cols=sel.split(',').map(function(c){ return c.trim(); }).filter(Boolean);
+  const orderCols=cols.indexOf('id')>=0? ['id'] : cols;
   return (function fetchPage(from, acc){
-    return supabaseClient.from(name).select(sel).range(from, from+PAGE-1).then(function(r){
+    let q=supabaseClient.from(name).select(sel);
+    orderCols.forEach(function(c){ q=q.order(c, {ascending:true}); });
+    return q.range(from, from+PAGE-1).then(function(r){
       if(r.error) throw r.error;
       const rows=r.data||[];
       const all=acc.concat(rows);
@@ -13549,7 +13579,7 @@ function fetchParentOccupancyIfNeeded(){
   const known={}; sessions.forEach(function(s){ known[s.id]=true; });
   const PAGE=1000;
   return (function fetchPage(from, acc){
-    return supabaseClient.rpc('parent_session_occupancy').range(from, from+PAGE-1).then(function(r){
+    return supabaseClient.rpc('parent_session_occupancy').order('id', {ascending:true}).range(from, from+PAGE-1).then(function(r){ // fixed order across pages (Nov 2026 — see fetchTablePaginated)
       if(r.error) throw r.error;
       const rows=r.data||[];
       const all=acc.concat(rows);
