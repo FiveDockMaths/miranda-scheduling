@@ -13433,7 +13433,9 @@ function fetchPodsGroup(){
     fetchTablePaginated('pod_shift_one_off_coverage','block_id,the_date,instructor_id'),
   ]).then(function(t){
     const [podRows,blockRows,assignRows,coverRows]=t;
-    pods=podRows.map(function(r){ return {id:r.id, name:r.name, capacity:r.capacity}; });
+    // Dec 2026: rows now load in id order (see fetchTablePaginated), so sort pods by name — POD 1, POD 2 … POD 10, SINGLES.
+    pods=podRows.map(function(r){ return {id:r.id, name:r.name, capacity:r.capacity}; })
+      .sort(function(a,b){ return String(a.name||'').localeCompare(String(b.name||''), undefined, {numeric:true, sensitivity:'base'}); });
 
     podSchedule={};
     pods.forEach(function(p){ podSchedule[p.id]={}; });
@@ -13449,6 +13451,9 @@ function fetchPodsGroup(){
       if(!podSchedule[b.pod_id][b.weekday]) podSchedule[b.pod_id][b.weekday]=[];
       podSchedule[b.pod_id][b.weekday].push(block);
     });
+    Object.keys(podSchedule).forEach(function(pid){ Object.keys(podSchedule[pid]).forEach(function(wd){
+      podSchedule[pid][wd].sort(function(a,b){ return a.start-b.start; }); // earliest shift first
+    }); });
   });
 }
 
