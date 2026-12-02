@@ -7021,7 +7021,11 @@ function holdReportRowHtml(r){
     +'<td><button class="btn sm ghost" onclick="removeHold(\''+r.student.id+'\',\''+r.hold.id+'\')">Remove</button></td></tr>';
 }
 function currentHolds(){
-  return allHoldsFlat().filter(function(r){ return holdStatus(r.hold)!=='ended'; });
+  // Dec 2026, per Allie: soonest start first (then soonest end, then name).
+  return allHoldsFlat().filter(function(r){ return holdStatus(r.hold)!=='ended'; }).sort(function(a,b){
+    return toKey(a.hold.start).localeCompare(toKey(b.hold.start)) || toKey(a.hold.end).localeCompare(toKey(b.hold.end))
+      ||String(a.student.name||'').localeCompare(String(b.student.name||''));
+  });
 }
 function pastHolds(){
   return allHoldsFlat().filter(function(r){ return holdStatus(r.hold)==='ended'; });
