@@ -7130,7 +7130,7 @@ function render(){
   // shows straight away in the Availability Lookup and parents' options (Oct 2026).
   clearRatioCache();
   const perfStart=performance.now();
-  app.innerHTML = renderTop() + renderTabs() + installPromptHtml() + pushPromptHtml() + renderRole() + (state.toast? '<div class="toast">'+state.toast+'</div>':'') + renderFooter();
+  app.innerHTML = renderTop() + renderTabs() + installPromptHtml() + pushPromptHtml() + renderRole() + (state.toast? '<div class="toast">'+state.toast+'</div>':'') + renderFooter() + (currentUser? appHelpModalHtml() : '');
   notePerf(performance.now()-perfStart);
   if(Math.abs((window.pageYOffset||document.documentElement.scrollTop||0)-pageY)>1) window.scrollTo(0, pageY);
   const newOverlay=app.querySelector('.overlay');
@@ -7248,12 +7248,50 @@ function installPromptHtml(){
     +'<button class="btn sm ghost" onclick="dismissInstallPrompt()">Not now</button>'
   +'</div>';
 }
+// "Get the app" button, always beside Log out (Dec 2026, per Allie — a parent couldn't find the install
+// card, which hides on computers, in other apps' mini-browsers, and for 30 days after "Not now").
+// Hidden only when already running as the installed app.
+function runningAsInstalledApp(){
+  try{ return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone===true; }catch(e){ return false; }
+}
+function openAppHelp(){ state.showAppHelp=true; render(); }
+function closeAppHelp(){ state.showAppHelp=false; render(); }
+function appHelpModalHtml(){
+  if(!state.showAppHelp) return '';
+  const ios=isIosDevice(), android=/Android/i.test(navigator.userAgent), phone=ios||android;
+  const siteUrl=location.origin+location.pathname.replace(/index\.html$/,'');
+  let html='<div class="overlay" onclick="if(event.target===this) closeAppHelp()"><div class="modal">';
+  html+='<h3>📱 Get the MATHQ app</h3>';
+  html+='<p>Put MATHQ on your phone\'s home screen so it opens straight to your schedule, like an app. It\'s free, and there\'s no app store download.</p>';
+  if(installPromptEvent){
+    html+='<p><button class="btn primary" onclick="closeAppHelp();installApp()">Install now</button></p>';
+  }
+  if(!phone){
+    html+='<p>You\'re on a computer. On your phone, open <b>'+siteUrl+'</b>, sign in, then follow the steps below.</p>';
+  }
+  const iphoneSteps='<b>iPhone or iPad</b><ol style="margin:4px 0 12px 18px;padding:0">'
+    +'<li>Open this page in <b>Safari</b> (if you opened it from an email or message, tap the ⋯ or compass icon and choose <b>Open in Safari</b>).</li>'
+    +'<li>Tap the <b>Share</b> button <span class="ios-share" style="color:var(--online);font-weight:700">⬆︎</span> (the square with an arrow).</li>'
+    +'<li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol>';
+  const androidSteps='<b>Android</b><ol style="margin:4px 0 12px 18px;padding:0">'
+    +'<li>Open this page in <b>Chrome</b> (if you opened it from an email or message, tap ⋮ and choose <b>Open in Chrome</b>).</li>'
+    +'<li>Tap the <b>⋮</b> menu at the top right.</li>'
+    +'<li>Tap <b>Install app</b> or <b>Add to Home screen</b>, then <b>Install</b>.</li></ol>';
+  html+= ios? iphoneSteps : android? androidSteps : iphoneSteps+androidSteps;
+  html+='<div class="small muted">After that, open MATHQ from the new icon on your home screen.</div>';
+  html+='<div style="display:flex;justify-content:flex-end;margin-top:14px"><button class="btn ghost" onclick="closeAppHelp()">Close</button></div>';
+  html+='</div></div>';
+  return html;
+}
 function renderTabs(){
   const tabs=[['staff','🖥️ Front Desk'],['instructor','🧑‍🏫 Instructor'],['parent','👪 Parent']]
   if(currentUser){
     const label=(tabs.find(function(t){ return t[0]===currentUser.role; })||[null,currentUser.role])[1];
     return '<div class="tabs"><span class="tab active">'+label+'</span>'
-      +'<button class="btn sm ghost" onclick="logOut()" style="margin-left:auto">Log out</button></div>';
+      +'<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">'
+        +(runningAsInstalledApp()? '' : '<button class="btn sm" onclick="openAppHelp()">📱 Get the app</button>')
+        +'<button class="btn sm ghost" onclick="logOut()">Log out</button>'
+      +'</span></div>';
   }
   return '<div class="tabs">'+tabs.map(function(t){
     return '<button class="tab'+(state.role===t[0]?' active':'')+'" onclick="setRole(\''+t[0]+'\')">'+t[1]+'</button>';
