@@ -7687,7 +7687,12 @@ function podInstructorLabel(podId, dayKey){
   // sooner (a one-off "leaving at 5 today"). Availability alone is only the fallback for someone
   // with no block of their own, then the Pod block, same as before.
   const shift=instructorShiftEndOn(instrId, date);
-  const avail=instructorAvailabilityOn(instrId, date);
+  // Dec 2026, per Allie (Lila R covering 3:30 showed 4:15; Sofia U showed 3:30 for a 3:00 shift): when
+  // they have a shift, only a ONE-OFF change for this date ("in at 4 today") moves its times — their
+  // usual weekly availability doesn't, since the shift itself was set knowing it.
+  const fullAvail=instructorAvailabilityOn(instrId, date);
+  const hasOneOff=(findInstructor(instrId).oneOffs||[]).some(function(o){ return toKey(o.date)===dayKey; });
+  const avail=(shift && !hasOneOff)? null : fullAvail;
   let until, from;
   if(shift) until = (avail && avail.end<shift.end)? minToLabel(avail.end) : (shift.closesLate? 'Close' : minToLabel(shift.end));
   else until = avail? minToLabel(avail.end) : (!block? '—' : block.closesLate? 'Close' : minToLabel(block.end));
