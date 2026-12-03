@@ -5360,10 +5360,20 @@ function saveAvailRule(){
   const f=state.availRuleForm;
   const instr=findInstructor(f.instructorId);
   if(!f.effectiveFrom) return;
+  // Dec 2026: a second change for the same weekday and start date REPLACES the first. Before, both were
+  // kept and which one won depended on load order (Sofia U had Thu 3:30 and Thu 3:00, both from 9 Nov).
+  instr.availRules=instr.availRules.filter(function(r){ return !(r.weekday===f.weekday && toKey(r.effectiveFrom)===f.effectiveFrom); });
   instr.availRules.push({weekday:f.weekday, start:f.start, end:f.end, off:f.off, effectiveFrom:new Date(f.effectiveFrom)});
-  dbWrite('saving availability change', function(){ return supabaseClient.from('instructor_avail_rules').insert({
-    instructor_id:instr.id, weekday:f.weekday, effective_from:f.effectiveFrom, off:f.off, start_min:f.start, end_min:f.end
-  }); });
+  dbWrite('saving availability change', function(){
+    return supabaseClient.from('instructor_avail_rules').delete()
+      .eq('instructor_id', instr.id).eq('weekday', f.weekday).eq('effective_from', f.effectiveFrom)
+      .then(function(res){
+        if(res && res.error) return res;
+        return supabaseClient.from('instructor_avail_rules').insert({
+          instructor_id:instr.id, weekday:f.weekday, effective_from:f.effectiveFrom, off:f.off, start_min:f.start, end_min:f.end
+        });
+      });
+  });
   toast('Saved — '+instr.name+'\'s '+f.weekday+'s '+(f.off?'become unavailable':'change to '+minToLabel(f.start)+'–'+minToLabel(f.end))+' starting '+fmtShort(new Date(f.effectiveFrom))+'.');
   state.availRuleForm=null;
   render();
