@@ -3701,6 +3701,9 @@ function generateRecurringSessions(student, weeksAhead, deferredSessions){
       // kids cancelled their session earlier today, but they re-appeared"). Other cancels (Pod
       // move, schedule edit, plan change) are meant to be re-booked, so they don't count.
       const dup=sessionsOnDate(dateKey).find(function(s){ return s.studentId===student.id && s.start===slot.start && (s.status!=='cancelled' || s.parentCancelled || s.oneOffCancel); });
+      // Dec 2026, per Allie: a make-up credit front desk added for this date means they're not coming
+      // in — don't book it (covers credits added further ahead than sessions are booked).
+      if(!dup && credits.some(function(c){ return c.studentId===student.id && c.source==='manual' && c.note!==SUMMER_CREDIT_NOTE && toKey(c.issuedDate)===dateKey; })) return;
       if(dup){
         // Already exists — normally nothing to do. The one exception: a previously-unassigned
         // occurrence (see below) is always worth trying again, since regenerateAllRecurring() runs
