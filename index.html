@@ -4398,6 +4398,11 @@ function setAddCreditCarriedOver(on){
   render();
 }
 function closeAddCreditForm(){ state.addCreditForm=null; render(); }
+// The student's still-booked session on the credit's "owed from" date, if any (Dec 2026).
+function addCreditSessionOnDate(f){
+  if(!f || !f.studentId || !f.issuedDate || f.carriedOver) return null;
+  return sessions.find(function(s){ return s.studentId===f.studentId && toKey(s.date)===f.issuedDate && s.status==='scheduled'; }) || null;
+}
 function setAddCreditField(field, value){
   const f=state.addCreditForm;
   if(field==='quantity'){ f.quantity=Math.max(1, Math.min(10, parseInt(value,10)||1)); f.error=''; render(); return; }
@@ -4430,6 +4435,14 @@ function saveAddCredit(){
     return;
   }
   const student=findStudent(f.studentId);
+  // Dec 2026, per Allie (Shikarna's "School camp" credit for today left her on the expected list): a
+  // credit for a date they're booked in also cancels that session (no second credit), unless unticked.
+  const missed=addCreditSessionOnDate(f);
+  if(missed && f.excuseSession!==false){
+    returnTopUpLocally(missed);
+    missed.status='cancelled'; missed.oneOffCancel=true; // keeps auto-booking from re-booking it
+    dbWrite('cancelling the missed session', function(){ return supabaseClient.from('sessions').update({status:'cancelled', one_off_cancel:true}).eq('id', missed.id); });
+  }
   const qty=Math.max(1, Math.min(10, f.quantity||1)); // several at once (Oct 2026)
   const made=[];
   for(let i=0;i<qty;i++){
@@ -4440,7 +4453,8 @@ function saveAddCredit(){
     id:c.id, student_id:c.studentId, issued_date:toKey(c.issuedDate), expiry_date:toKey(c.expiryDate),
     status:c.status, redeemed_session_id:c.redeemedSessionId, warning_sent:c.warningSent, source:c.source, note:c.note, minutes:c.minutes||null
   }; })); });
-  toast((qty===1? 'Make-up credit' : qty+' make-up credits')+' added for '+student.name+' — expire'+(qty===1?'s':'')+' '+fmtShort(made[0].expiryDate)+'.');
+  toast((qty===1? 'Make-up credit' : qty+' make-up credits')+' added for '+student.name+' — expire'+(qty===1?'s':'')+' '+fmtShort(made[0].expiryDate)+'.'
+    +((missed && f.excuseSession!==false)? ' Their '+fmtShort(missed.date)+' session is cancelled.' : ''));
   state.addCreditForm=null;
   render();
 }
@@ -11116,6 +11130,11 @@ function renderAddCreditModal(){
       +(f.studentId? '<div class="small muted" style="margin-top:2px">'+(regularDaysLabel? findStudent(f.studentId).name+' attends '+regularDaysLabel : 'No regular days on file for '+findStudent(f.studentId).name+' — any date is fine')+'</div>' : '')
     +'</div>'
     +'<div><label>Expires</label><input type="date" value="'+f.expiryDate+'" onchange="setAddCreditField(\'expiryDate\',this.value)"/></div></div>';
+  }
+  const missed=addCreditSessionOnDate(f);
+  if(missed){
+    html+='<label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-weight:400;margin-top:10px"><input type="checkbox" style="width:auto;margin:3px 0 0" '+(f.excuseSession!==false?'checked':'')+' onchange="state.addCreditForm.excuseSession=this.checked;render()"/>'
+      +'<span>Also <b>cancel</b> '+findStudent(f.studentId).name+'\'s session on '+fmtShort(missed.date)+' at '+minToLabel(missed.start)+', so they\'re no longer expected</span></label>';
   }
   html+='<label>Note (optional)</label><input type="text" placeholder="e.g. carried over from the paper log" value="'+f.note+'" oninput="setAddCreditField(\'note\',this.value)"/>';
   html+='<div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">'
