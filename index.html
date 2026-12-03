@@ -4436,9 +4436,9 @@ function saveAddCredit(){
   }
   const student=findStudent(f.studentId);
   // Dec 2026, per Allie (Shikarna's "School camp" credit for today left her on the expected list): a
-  // credit for a date they're booked in also cancels that session (no second credit), unless unticked.
+  // credit for a date they're booked in always cancels that session (no second credit) — a credit means they're not coming in.
   const missed=addCreditSessionOnDate(f);
-  if(missed && f.excuseSession!==false){
+  if(missed){
     returnTopUpLocally(missed);
     missed.status='cancelled'; missed.oneOffCancel=true; // keeps auto-booking from re-booking it
     dbWrite('cancelling the missed session', function(){ return supabaseClient.from('sessions').update({status:'cancelled', one_off_cancel:true}).eq('id', missed.id); });
@@ -4454,7 +4454,7 @@ function saveAddCredit(){
     status:c.status, redeemed_session_id:c.redeemedSessionId, warning_sent:c.warningSent, source:c.source, note:c.note, minutes:c.minutes||null
   }; })); });
   toast((qty===1? 'Make-up credit' : qty+' make-up credits')+' added for '+student.name+' — expire'+(qty===1?'s':'')+' '+fmtShort(made[0].expiryDate)+'.'
-    +((missed && f.excuseSession!==false)? ' Their '+fmtShort(missed.date)+' session is cancelled.' : ''));
+    +(missed?' Their '+fmtShort(missed.date)+' session is cancelled.' : ''));
   state.addCreditForm=null;
   render();
 }
@@ -11133,8 +11133,7 @@ function renderAddCreditModal(){
   }
   const missed=addCreditSessionOnDate(f);
   if(missed){
-    html+='<label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;font-weight:400;margin-top:10px"><input type="checkbox" style="width:auto;margin:3px 0 0" '+(f.excuseSession!==false?'checked':'')+' onchange="state.addCreditForm.excuseSession=this.checked;render()"/>'
-      +'<span>Also <b>cancel</b> '+findStudent(f.studentId).name+'\'s session on '+fmtShort(missed.date)+' at '+minToLabel(missed.start)+', so they\'re no longer expected</span></label>';
+    html+='<div class="small muted" style="margin-top:8px">'+findStudent(f.studentId).name+'\'s session on '+fmtShort(missed.date)+' at '+minToLabel(missed.start)+' will be cancelled, so they\'re no longer expected.</div>';
   }
   html+='<label>Note (optional)</label><input type="text" placeholder="e.g. carried over from the paper log" value="'+f.note+'" oninput="setAddCreditField(\'note\',this.value)"/>';
   html+='<div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">'
