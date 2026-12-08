@@ -10507,13 +10507,17 @@ function renderHoldModal(){
     // (Dec 2026 — the list used to repeat "summer week of Mon, 14 Dec" once per session).
     const summerByWeek={};
     lateSessions.forEach(function(s){ if(s.summerWeek){ const k=toKey(getMonday(s.date)); summerByWeek[k]=(summerByWeek[k]||0)+1; } });
-    const lateList=lateSessions.filter(function(s){ return !s.summerWeek; }).sort(function(a,b){ return toKey(a.date).localeCompare(toKey(b.date)); })
-      .map(function(s){ return fmtShort(s.date)+' '+rangeLabel(s.start,s.duration); })
-      .concat(Object.keys(summerByWeek).sort().map(function(k){ const n=summerByWeek[k]; return 'summer week of '+fmtShort(new Date(k+'T00:00:00'))+' ('+n+' session'+(n===1?'':'s')+')'; }))
-      .join(', ');
-    html+='<div class="banner warn">This hold would cancel '+lateSessions.length+' session'+(lateSessions.length===1?'':'s')+' inside the 7-day notice window for its billing month: '+lateList+'. Choose how to handle '+(lateSessions.length===1?'it':'them')+':</div>';
-    html+='<label style="display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin-bottom:6px"><input type="radio" name="holdNoticeChoice" '+(f.grantMakeupCredits===false?'checked':'')+' onchange="setHoldMakeupChoice(false)" style="margin-top:3px"/> <span>Retrospective — enough notice was actually given (payments are being adjusted); no make-ups needed, just cancel as normal.</span></label>';
-    html+='<label style="display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin-bottom:6px"><input type="radio" name="holdNoticeChoice" '+(f.grantMakeupCredits===true?'checked':'')+' onchange="setHoldMakeupChoice(true)" style="margin-top:3px"/> <span>Not enough notice — issue a make-up credit for each affected session.</span></label>';
+    // Dec 2026, per Allie: "can you make it read nicer" — a short list, one line each, in plain words.
+    const shortDate=function(d){ return d.toLocaleDateString('en-AU',{weekday:'short', day:'numeric', month:'short'}); };
+    const lateItems=lateSessions.filter(function(s){ return !s.summerWeek; }).sort(function(a,b){ return toKey(a.date).localeCompare(toKey(b.date)); })
+      .map(function(s){ return shortDate(s.date)+', '+rangeLabel(s.start,s.duration); })
+      .concat(Object.keys(summerByWeek).sort().map(function(k){ const n=summerByWeek[k]; return n+' summer session'+(n===1?'':'s')+', week of '+new Date(k+'T00:00:00').toLocaleDateString('en-AU',{day:'numeric', month:'short'}); }));
+    const n=lateSessions.length;
+    html+='<div class="banner warn"><div><b>'+n+' session'+(n===1?'':'s')+' without a week’s notice</b> before the start of the month:'
+      +'<ul style="margin:6px 0 6px 18px;padding:0">'+lateItems.map(function(t){ return '<li>'+t+'</li>'; }).join('')+'</ul>'
+      +'Should '+(n===1?'it':'they')+' become make-up credits?</div></div>';
+    html+='<label style="display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin-bottom:6px"><input type="radio" name="holdNoticeChoice" '+(f.grantMakeupCredits===true?'checked':'')+' onchange="setHoldMakeupChoice(true)" style="margin-top:3px"/> <span><b>Yes</b> — give a make-up credit for each one.</span></label>';
+    html+='<label style="display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin-bottom:6px"><input type="radio" name="holdNoticeChoice" '+(f.grantMakeupCredits===false?'checked':'')+' onchange="setHoldMakeupChoice(false)" style="margin-top:3px"/> <span><b>No</b> — notice was given another way and payments are being adjusted. Just cancel them.</span></label>';
   }
   const holdConfirmDisabled = !student || (lateSessions.length>0 && f.grantMakeupCredits===null);
   html+='<div style="display:flex;gap:8px;margin-top:6px;justify-content:flex-end">'
