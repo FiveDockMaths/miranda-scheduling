@@ -7183,6 +7183,10 @@ function flushPerf(){
   supabaseClient.from('client_perf_log').insert(row).then(function(){}, function(){});
 }
 if(typeof window!=='undefined') setInterval(flushPerf, 300000);
+var lastRenderedPageKey=null; // which tab render() last drew — see the scroll handling inside render()
+// The browser's own "jump back to where you were" on reload fights render()'s scroll handling, so
+// the app opens at the top instead (Dec 2026).
+if(typeof history!=='undefined' && 'scrollRestoration' in history){ try{ history.scrollRestoration='manual'; }catch(e){} }
 function render(){
   // Nov 2026 (Allie: "its showing the simulated today"): on the live site nothing may draw the app
   // until someone is signed in. Chrome fires 'beforeinstallprompt' a moment after the page loads
@@ -7229,7 +7233,14 @@ function render(){
   const perfStart=performance.now();
   app.innerHTML = renderTop() + renderTabs() + installPromptHtml() + pushPromptHtml() + renderRole() + (state.toast? '<div class="toast">'+state.toast+'</div>':'') + renderFooter() + (currentUser? appHelpModalHtml() : '');
   notePerf(performance.now()-perfStart);
-  if(Math.abs((window.pageYOffset||document.documentElement.scrollTop||0)-pageY)>1) window.scrollTo(0, pageY);
+  // …but a different page starts at the top (Dec 2026, per Allie: "when i load a page on the site its
+  // scrolling me automatically again") — keeping the old position made a newly opened tab land
+  // partway down, wherever the last tab had been scrolled to.
+  const pageKey=[currentUser? currentUser.role : state.role, state.frontTab, state.parentTab, state.instructorTab].join('|');
+  const newPage=(lastRenderedPageKey!==null && pageKey!==lastRenderedPageKey);
+  lastRenderedPageKey=pageKey;
+  const targetY=newPage? 0 : pageY;
+  if(Math.abs((window.pageYOffset||document.documentElement.scrollTop||0)-targetY)>1) window.scrollTo(0, targetY);
   const newOverlay=app.querySelector('.overlay');
   if(newOverlay && prevOverlay && overlayY) newOverlay.scrollTop=overlayY;
   if(restore){
