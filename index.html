@@ -6800,6 +6800,50 @@ function setHoldMakeupChoice(v){ state.holdForm.grantMakeupCredits=v; state.hold
 // other way, payment's being adjusted, no make-up owed) or whether those specific sessions should
 // become make-up credits instead — rather than the app silently doing the same "just cancel, no
 // credit" thing regardless.
+// Summer weeks a hold owes make-up credits for (Dec 2026, per Allie: "when they request a hold, if
+// they didnt give one weeks notice from the beginning of the month, they still have to get makeup
+// credit for those sessions. it doesnt change because its summer"). Summer has no standing sessions
+// to cancel, so a whole held summer week used to just come off the child's summer allowance with no
+// notice check at all. Now each whole summer week this hold takes off the allowance stands for the
+// child's usual sessions that week (sessions_per_week, dated on their usual weekdays), and any of
+// those in a month without a week's notice before the 1st (monthNoticeOk) is returned here so the
+// hold can credit it — exactly like a cancelled term session. Summer sessions already booked that
+// week are left to applyHold's own sweep (cancelled and credited there), so they're not counted twice.
+function holdLateNoticeSummerSessions(student, startKey, endKey, noticeFrom){
+  const out=[];
+  if(!student || !startKey || !endKey || !(student.sessionsPerWeek>0)) return out;
+  const earlier=student.holds||[];
+  const heldBefore=function(k){ return earlier.some(function(h){ return toKey(h.start)<=k && k<=toKey(h.end); }); };
+  termBreaks.forEach(function(tb){
+    const tbS=toKey(tb.startDate), tbE=toKey(tb.endDate);
+    if(tbE<startKey || tbS>endKey) return;
+    for(let m=getMonday(new Date(tbS)); toKey(m)<=tbE; m=addDays(m,7)){
+      const days=[];
+      for(let i=0;i<5;i++){ const d=addDays(m,i), k=toKey(d); if(k>=tbS && k<=tbE) days.push(d); }
+      if(!days.length) continue;
+      const keys=days.map(toKey);
+      const fullNow=keys.every(function(k){ return (k>=startKey && k<=endKey) || heldBefore(k); });
+      if(!fullNow || keys.every(heldBefore)) continue; // not a whole held week, or an earlier hold already took it
+      const booked=sessions.filter(function(s){
+        return s.studentId===student.id && s.termBreak && s.status==='scheduled' && keys.indexOf(toKey(s.date))!==-1;
+      }).length;
+      const owed=Math.max(0, student.sessionsPerWeek-booked);
+      if(!owed) continue;
+      const plan=studentPlanOn(student.id, days[0]);
+      const slots=[];
+      (plan.recurring||[]).forEach(function(r){
+        const d=days.find(function(x){ return WEEKDAY_KEYS[(x.getDay()+6)%7]===r.weekday; });
+        if(d) slots.push({date:d, start:r.start});
+      });
+      slots.sort(function(a,b){ return toKey(a.date).localeCompare(toKey(b.date)) || a.start-b.start; });
+      while(slots.length<owed) slots.push({date:days[0], start:null});
+      slots.slice(0, owed).forEach(function(sl){
+        if(!monthNoticeOk(sl.date, noticeFrom)) out.push({summerWeek:true, date:sl.date, start:sl.start, duration:student.duration});
+      });
+    }
+  });
+  return out;
+}
 function holdLateNoticeSessions(studentId, startKey, endKey){
   if(!startKey || !endKey) return [];
   return sessions.filter(function(s){
@@ -6810,7 +6854,7 @@ function holdLateNoticeSessions(studentId, startKey, endKey){
     if(s.studentId!==studentId || s.status!=='scheduled' || s.creditId) return false;
     const dk=toKey(s.date);
     return dk>=startKey && dk<=endKey && !monthNoticeOk(s.date);
-  });
+  }).concat(holdLateNoticeSummerSessions(findStudent(studentId), startKey, endKey)); // whole summer weeks too (Dec 2026)
 }
 // Shared by front desk placing a hold directly (saveHold) and front desk approving a parent's
 // hold request (approveEnrollmentRequest) — same effect either way, just a different entry point.
@@ -6828,6 +6872,9 @@ function holdLateNoticeSessions(studentId, startKey, endKey){
 // are approved") — for an approved parent request, notice is judged from when they SUBMITTED it, so
 // a request sent in time stays in time however long it waits for approval. Defaults to today.
 function applyHold(student, start, end, note, grantMakeupCredits, noticeFrom){
+  // Worked out before the hold is added (it compares against the child's earlier holds) and before
+  // the sweep below cancels any booked summer sessions (those are credited by the sweep itself).
+  const summerOwed=grantMakeupCredits? holdLateNoticeSummerSessions(student, toKey(start), toKey(end), noticeFrom) : [];
   const hold={id:newId()||('hold'+(nextSessionId++)), start:start, end:end, note:(note||'').trim(), creditsIssued:0};
   student.holds=student.holds||[];
   student.holds.push(hold);
@@ -6869,6 +6916,20 @@ function applyHold(student, start, end, note, grantMakeupCredits, noticeFrom){
         status:c.status, redeemed_session_id:c.redeemedSessionId, warning_sent:c.warningSent, source:c.source, note:c.note, minutes:c.minutes||null
       }); });
     }
+  });
+  // Late-notice whole summer weeks (Dec 2026): one make-up credit per usual session that week,
+  // issued on that session's own date like any other missed session. The id comes from the hold
+  // and a number, so it can never be issued twice.
+  summerOwed.forEach(function(o, i){
+    const issued=new Date(toKey(o.date)), expiry=addMonths(issued,3);
+    const c={id:stableUuid('summer-hold|'+hold.id+'|'+i), studentId:student.id, issuedDate:issued, expiryDate:expiry, status:'available', redeemedSessionId:null, warningSent:false, source:'excused-absence', note:'Missed during a late-notice hold — summer week of '+fmtShort(getMonday(o.date)), minutes:o.duration||student.duration||null, minutesUsed:0};
+    if(credits.some(function(x){ return x.id===c.id; })) return;
+    credits.push(c);
+    madeUpCount++;
+    dbWrite('issuing a make-up credit (summer hold)', function(){ return supabaseClient.from('credits').upsert({
+      id:c.id, student_id:c.studentId, issued_date:toKey(c.issuedDate), expiry_date:toKey(c.expiryDate),
+      status:c.status, redeemed_session_id:null, warning_sent:false, source:c.source, note:c.note, minutes:c.minutes
+    }, {onConflict:'id', ignoreDuplicates:true}); });
   });
   hold.creditsIssued=madeUpCount;
   // Fired only now, once creditsIssued is actually known — the hold row itself was pushed to local
@@ -10434,7 +10495,7 @@ function renderHoldModal(){
   const lateSessions=holdLateNoticeSessions(f.studentId, f.start, f.end);
   if(lateSessions.length>0){
     const lateList=lateSessions.slice().sort(function(a,b){ return toKey(a.date).localeCompare(toKey(b.date)); })
-      .map(function(s){ return fmtShort(s.date)+' '+rangeLabel(s.start,s.duration); }).join(', ');
+      .map(function(s){ return s.summerWeek? 'summer week of '+fmtShort(getMonday(s.date)) : fmtShort(s.date)+' '+rangeLabel(s.start,s.duration); }).join(', ');
     html+='<div class="banner warn">This hold would cancel '+lateSessions.length+' session'+(lateSessions.length===1?'':'s')+' inside the 7-day notice window for its billing month: '+lateList+'. Choose how to handle '+(lateSessions.length===1?'it':'them')+':</div>';
     html+='<label style="display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin-bottom:6px"><input type="radio" name="holdNoticeChoice" '+(f.grantMakeupCredits===false?'checked':'')+' onchange="setHoldMakeupChoice(false)" style="margin-top:3px"/> <span>Retrospective — enough notice was actually given (payments are being adjusted); no make-ups needed, just cancel as normal.</span></label>';
     html+='<label style="display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin-bottom:6px"><input type="radio" name="holdNoticeChoice" '+(f.grantMakeupCredits===true?'checked':'')+' onchange="setHoldMakeupChoice(true)" style="margin-top:3px"/> <span>Not enough notice — issue a make-up credit for each affected session.</span></label>';
