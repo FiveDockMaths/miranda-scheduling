@@ -738,7 +738,7 @@ function reactivateInstructor(instrId){
 }
 var START_STEP=15; // sessions — and instructor/pod shift start/end times — can fall on any quarter-hour
 var DURATIONS=[60,90,120]; // minutes — sessions run 1, 1.5, or 2 hours
-var SESSIONS_PER_WEEK_OPTIONS=[1,2]; // enrollment choice — set once when the family is set up
+var SESSIONS_PER_WEEK_OPTIONS=[1,2,3]; // enrollment choice — set once when the family is set up. 3x added Dec 2026 (per Allie: "the option for some select kids to do 3 x 1hr sessions") — front desk forms only
 var YEARS=[-1,0,1,2,3,4,5,6,7,8,9,10,11,12]; // school year — Pre-K(-1) and K(0) plus 1-12
 var YEAR_CAP=12; // students stop being auto-promoted past this
 // Pre-K/K are stored as -1/0 so every existing numeric comparison (auto-promotion, "best suited"
@@ -2975,12 +2975,17 @@ function openPlanChangeForm(studentId){
 function closePlanChangeForm(){ state.planChangeForm=null; render(); }
 function setPlanChangeMode(mode){ state.planChangeForm.mode=mode; state.planChangeForm.error=''; render(); }
 function setPlanChangeField(field, value){ state.planChangeForm[field]=value; state.planChangeForm.error=''; render(); }
+// A new regular-schedule row defaults to the first weekday not already picked (Dec 2026, with 3x/week:
+// a third row used to default to Monday again).
+function unusedWeekday(rows){
+  return WEEKDAY_KEYS.find(function(d){ return !(rows||[]).some(function(r){ return r.weekday===d; }); }) || 'Mon';
+}
 function setPlanChangeSessionsPerWeek(v){
   const f=state.planChangeForm;
   const student=findStudent(f.studentId);
   f.sessionsPerWeek=Number(v);
   const starts=possibleStarts(student.duration);
-  while(f.recurring.length<f.sessionsPerWeek) f.recurring.push({weekday:'Mon', start:starts[0]});
+  while(f.recurring.length<f.sessionsPerWeek) f.recurring.push({weekday:unusedWeekday(f.recurring), start:starts[0]});
   f.recurring=f.recurring.slice(0,f.sessionsPerWeek);
   f.error='';
   render();
@@ -6339,7 +6344,7 @@ function setNSFSessionsPerWeek(v){
   const f=state.newStudentForm;
   f.sessionsPerWeek=Number(v);
   const starts=possibleStarts(f.duration);
-  while(f.recurring.length<f.sessionsPerWeek) f.recurring.push({weekday:'Mon', start:starts[0], preferredPodId:''});
+  while(f.recurring.length<f.sessionsPerWeek) f.recurring.push({weekday:unusedWeekday(f.recurring), start:starts[0], preferredPodId:''});
   f.recurring=f.recurring.slice(0,f.sessionsPerWeek);
   f.error='';
   render();
@@ -9790,7 +9795,7 @@ function renderBookingModal(){
 function renderStudentsPanel(){
   let html=sectionOpen('students','Students',
     '<button class="btn sm primary" onclick="openNewStudentForm()">+ Add student</button>');
-  html+='<p>Set once at enrollment: school year, sessions per week (1 or 2), usual length, and a regular day/time for each. The system pre-books actual sessions from that automatically, up to '+HORIZON_WEEKS+' weeks ahead — staff can still move, cancel, or add one-off sessions by hand any time. To pause a student for a date range without losing their regular spot, use “+ Hold” on the Holds tab.</p>';
+  html+='<p>Set once at enrollment: school year, sessions per week (1, 2 or 3), usual length, and a regular day/time for each. The system pre-books actual sessions from that automatically, up to '+HORIZON_WEEKS+' weeks ahead — staff can still move, cancel, or add one-off sessions by hand any time. To pause a student for a date range without losing their regular spot, use “+ Hold” on the Holds tab.</p>';
   html+='<table><tr><th>Student</th><th>Year</th><th>Plan</th><th>Regular schedule</th><th>Booked this week</th><th>Parent</th><th></th></tr>';
   students.filter(function(s){ return !isStudentInactive(s); }).sort(function(a,b){ return (!!b.heldUntil-!!a.heldUntil) || a.name.localeCompare(b.name); }).forEach(function(s){
     const parent=parents.find(function(p){ return p.id===s.parentId; });
