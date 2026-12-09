@@ -6887,15 +6887,33 @@ function applyHold(student, start, end, note, grantMakeupCredits, noticeFrom){
   const hold={id:newId()||('hold'+(nextSessionId++)), start:start, end:end, note:(note||'').trim(), creditsIssued:0};
   student.holds=student.holds||[];
   student.holds.push(hold);
-  // Free up any of this student's own already-booked sessions that fall inside the hold window —
-  // standing or one-off alike — so those Pod slots immediately show as available. A session paid
-  // for with a make-up credit gets its credit restored (unless already past its own expiry),
-  // same as any other cancelled make-up.
+  const sw=holdSweep(student, toKey(hold.start), toKey(hold.end), grantMakeupCredits, noticeFrom);
+  const cancelledCount=sw.cancelled;
+  const madeUpCount=sw.madeUp+issueSummerHoldCredits(student, hold, summerOwed);
+  hold.creditsIssued=madeUpCount;
+  // Fired only now, once creditsIssued is actually known — the hold row itself was pushed to local
+  // state above (so the UI reflects it immediately) but its remote insert waits until after the
+  // cancel/credit sweep so credits_issued lands correct on the very first write, rather than 0
+  // followed by a separate update (Sept 2026, per Allie: "how many makeup they got if any" — the new
+  // Holds tab's billing-support view).
+  dbWrite('placing a hold', function(){ return supabaseClient.from('student_holds').insert({
+    id:hold.id, student_id:student.id, start_date:toKey(hold.start), end_date:toKey(hold.end), note:hold.note, credits_issued:hold.creditsIssued
+  }); });
+  toast(student.name+' placed on hold '+fmtShort(hold.start)+'–'+fmtShort(hold.end)
+    +(cancelledCount>0? ' — '+cancelledCount+' session(s) freed up for one-off bookings.' : '.')
+    +(madeUpCount>0? ' '+madeUpCount+' make-up credit(s) issued (late-notice hold).' : ''));
+  return hold;
+}
+// Free up any of this student's own already-booked sessions that fall inside the hold window —
+// standing or one-off alike — so those Pod slots immediately show as available. A session paid
+// for with a make-up credit gets its credit restored (unless already past its own expiry),
+// same as any other cancelled make-up. Shared by placing a hold and editing one (Dec 2026).
+function holdSweep(student, startKey, endKey, grantMakeupCredits, noticeFrom){
   let cancelledCount=0, madeUpCount=0;
   sessions.forEach(function(s){
     if(s.studentId!==student.id || s.status!=='scheduled') return;
     const dk=toKey(s.date);
-    if(dk<toKey(hold.start) || dk>toKey(hold.end)) return;
+    if(dk<startKey || dk>endKey) return;
     s.status='cancelled';
     cancelledCount++;
     dbWrite('cancelling a session for a hold', function(){ return supabaseClient.from('sessions').update({status:'cancelled'}).eq('id', s.id); });
@@ -6926,33 +6944,67 @@ function applyHold(student, start, end, note, grantMakeupCredits, noticeFrom){
       }); });
     }
   });
-  // Late-notice whole summer weeks (Dec 2026): one make-up credit per usual session that week,
-  // issued on that session's own date like any other missed session. The id comes from the hold
-  // and a number, so it can never be issued twice.
-  summerOwed.forEach(function(o, i){
-    const issued=new Date(toKey(o.date)), expiry=addMonths(issued,3);
-    const c={id:stableUuid('summer-hold|'+hold.id+'|'+i), studentId:student.id, issuedDate:issued, expiryDate:expiry, status:'available', redeemedSessionId:null, warningSent:false, source:'excused-absence', note:'Missed during a late-notice hold — summer week of '+fmtShort(getMonday(o.date)), minutes:o.duration||student.duration||null, minutesUsed:0};
+  return {cancelled:cancelledCount, madeUp:madeUpCount};
+}
+// Late-notice whole summer weeks (Dec 2026): one make-up credit per usual session that week,
+// issued on that session's own date like any other missed session. The id comes from the hold,
+// the date and a count, so the same session can never be credited twice — even if the hold is
+// edited later. Returns how many were issued.
+function issueSummerHoldCredits(student, hold, owed){
+  let n=0;
+  const perDate={};
+  (owed||[]).forEach(function(o){
+    const dk=toKey(o.date);
+    perDate[dk]=(perDate[dk]||0)+1;
+    const issued=new Date(dk), expiry=addMonths(issued,3);
+    const c={id:stableUuid('summer-hold|'+hold.id+'|'+dk+'|'+perDate[dk]), studentId:student.id, issuedDate:issued, expiryDate:expiry, status:'available', redeemedSessionId:null, warningSent:false, source:'excused-absence', note:'Missed during a late-notice hold — summer week of '+fmtShort(getMonday(o.date)), minutes:o.duration||student.duration||null, minutesUsed:0};
     if(credits.some(function(x){ return x.id===c.id; })) return;
     credits.push(c);
-    madeUpCount++;
+    n++;
     dbWrite('issuing a make-up credit (summer hold)', function(){ return supabaseClient.from('credits').upsert({
       id:c.id, student_id:c.studentId, issued_date:toKey(c.issuedDate), expiry_date:toKey(c.expiryDate),
       status:c.status, redeemed_session_id:null, warning_sent:false, source:c.source, note:c.note, minutes:c.minutes
     }, {onConflict:'id', ignoreDuplicates:true}); });
   });
-  hold.creditsIssued=madeUpCount;
-  // Fired only now, once creditsIssued is actually known — the hold row itself was pushed to local
-  // state above (so the UI reflects it immediately) but its remote insert waits until after the
-  // cancel/credit sweep so credits_issued lands correct on the very first write, rather than 0
-  // followed by a separate update (Sept 2026, per Allie: "how many makeup they got if any" — the new
-  // Holds tab's billing-support view).
-  dbWrite('placing a hold', function(){ return supabaseClient.from('student_holds').insert({
-    id:hold.id, student_id:student.id, start_date:toKey(hold.start), end_date:toKey(hold.end), note:hold.note, credits_issued:hold.creditsIssued
-  }); });
-  toast(student.name+' placed on hold '+fmtShort(hold.start)+'–'+fmtShort(hold.end)
-    +(cancelledCount>0? ' — '+cancelledCount+' session(s) freed up for one-off bookings.' : '.')
-    +(madeUpCount>0? ' '+madeUpCount+' make-up credit(s) issued (late-notice hold).' : ''));
-  return hold;
+  return n;
+}
+// Editing a hold in place (Dec 2026, per Allie: "for holds that have been set I need there to be an
+// 'edit' button"). Same hold, new dates/note — not a remove-and-re-add, so nothing is credited twice:
+//   * days newly inside the hold: their booked sessions are cancelled (and credited if late notice
+//     and front desk chose that), and newly whole summer weeks are credited the same way;
+//   * days no longer inside the hold: their regular sessions are booked back in, and any unused
+//     late-notice make-up credit that was issued for one of those days is taken back (they're now
+//     coming in). A credit that's already been used is left alone.
+function editHold(student, hold, startKey, endKey, note, grantMakeupCredits){
+  const oldS=toKey(hold.start), oldE=toKey(hold.end);
+  // Before the dates change: the summer check compares against the hold as it stands now, so only
+  // newly whole held weeks come back.
+  const summerOwed=grantMakeupCredits? holdLateNoticeSummerSessions(student, startKey, endKey) : [];
+  const otherHolds=(student.holds||[]).filter(function(h){ return h!==hold; });
+  const heldElsewhere=function(k){ return otherHolds.some(function(h){ return toKey(h.start)<=k && k<=toKey(h.end); }); };
+  let takenBack=0;
+  credits=credits.filter(function(c){
+    if(c.studentId!==student.id || c.source!=='excused-absence' || c.status!=='available' || (c.minutesUsed||0)>0) return true;
+    if(typeof c.note!=='string' || c.note.indexOf('Missed during a late-notice hold')!==0) return true;
+    const k=toKey(c.issuedDate);
+    if(k<oldS || k>oldE || (k>=startKey && k<=endKey) || heldElsewhere(k)) return true;
+    takenBack++;
+    dbWrite('taking back a hold make-up credit', function(){ return supabaseClient.from('credits').delete().eq('id', c.id); });
+    return false;
+  });
+  hold.start=new Date(startKey); hold.end=new Date(endKey); hold.note=(note||'').trim();
+  const sw=holdSweep(student, startKey, endKey, grantMakeupCredits);
+  const added=sw.madeUp+issueSummerHoldCredits(student, hold, summerOwed);
+  hold.creditsIssued=Math.max(0, (hold.creditsIssued||0)-takenBack+added);
+  dbWrite('editing a hold', function(){ return supabaseClient.from('student_holds').update({
+    start_date:startKey, end_date:endKey, note:hold.note, credits_issued:hold.creditsIssued
+  }).eq('id', hold.id); });
+  const rebooked=regenerateAllRecurring();
+  toast(student.name+'’s hold is now '+fmtShort(hold.start)+'–'+fmtShort(hold.end)+'.'
+    +(sw.cancelled? ' '+sw.cancelled+' session'+(sw.cancelled===1?'':'s')+' cancelled.' : '')
+    +(rebooked? ' '+rebooked+' session'+(rebooked===1?'':'s')+' booked back in.' : '')
+    +(added? ' '+added+' make-up credit'+(added===1?'':'s')+' issued.' : '')
+    +(takenBack? ' '+takenBack+' unused make-up credit'+(takenBack===1?'':'s')+' taken back.' : ''), 7000);
 }
 function saveHold(){
   const f=state.holdForm;
@@ -6967,8 +7019,17 @@ function saveHold(){
     render();
     return;
   }
-  applyHold(student, new Date(f.start), new Date(f.end), f.note, !!f.grantMakeupCredits);
+  const editing=f.editingHoldId? (student.holds||[]).find(function(h){ return h.id===f.editingHoldId; }) : null;
+  if(editing) editHold(student, editing, f.start, f.end, f.note, !!f.grantMakeupCredits);
+  else applyHold(student, new Date(f.start), new Date(f.end), f.note, !!f.grantMakeupCredits);
   state.holdForm=null;
+  render();
+}
+function openEditHoldForm(studentId, holdId){
+  const student=findStudent(studentId);
+  const h=student && (student.holds||[]).find(function(x){ return x.id===holdId; });
+  if(!h) return;
+  state.holdForm={studentId, start:toKey(h.start), end:toKey(h.end), note:h.note||'', error:'', grantMakeupCredits:null, editingHoldId:holdId};
   render();
 }
 function removeHold(studentId, holdId){
@@ -7115,7 +7176,7 @@ function holdReportRowHtml(r){
     +'<td class="small">'+(r.hold.note||'—')+'</td>'
     +'<td>'+(r.hold.creditsIssued||0)+'</td>'
     +'<td class="small">'+monthsCell+'</td>'
-    +'<td><button class="btn sm ghost" onclick="removeHold(\''+r.student.id+'\',\''+r.hold.id+'\')">Remove</button></td></tr>';
+    +'<td style="white-space:nowrap"><button class="btn sm" onclick="openEditHoldForm(\''+r.student.id+'\',\''+r.hold.id+'\')">Edit</button> <button class="btn sm ghost" onclick="removeHold(\''+r.student.id+'\',\''+r.hold.id+'\')">Remove</button></td></tr>';
 }
 function currentHolds(){
   // Dec 2026, per Allie: soonest start first (then soonest end, then name).
@@ -10500,12 +10561,18 @@ function renderHoldModal(){
   if(!f) return '';
   const student=f.studentId? findStudent(f.studentId) : null;
   let html='<div class="overlay" onclick="if(event.target===this) closeHoldForm()"><div class="modal">';
+  if(f.editingHoldId && student){
+    html+='<h3>Edit '+student.name+'’s hold</h3>';
+    html+='<p>Change the dates or note. Days you add to the hold have their sessions cancelled; days you take off get their regular sessions booked back in.</p>';
+    if(f.error) html+='<div class="banner danger">'+f.error+'</div>';
+  } else {
   html+='<h3>'+(student? 'Place '+student.name+' on hold' : 'Place a student on hold')+'</h3>';
   html+='<p>Their regular spot isn\'t touched — it\'ll resume automatically after the hold ends. Any of their sessions inside this date range (regular or one-off) are freed up so someone else can book that Pod slot in the meantime.</p>';
   if(f.error) html+='<div class="banner danger">'+f.error+'</div>';
   html+='<label>Student</label><select onchange="setHoldField(\'studentId\',this.value)"><option value="">Choose a student…</option>'
     +students.filter(function(s){ return !isStudentInactive(s); }).slice().sort(function(a,b){ return a.name.localeCompare(b.name); }).map(function(s){ return '<option value="'+s.id+'"'+(s.id===f.studentId?' selected':'')+'>'+s.name+'</option>'; }).join('')
     +'</select>';
+  }
   html+='<div class="row2"><div><label>Start date</label><input type="date" value="'+f.start+'" onchange="setHoldField(\'start\',this.value)"/></div>'
     +'<div><label>End date</label><input type="date" value="'+f.end+'" onchange="setHoldField(\'end\',this.value)"/></div></div>';
   html+='<label>Note (optional)</label><input type="text" placeholder="e.g. family vacation" value="'+f.note+'" oninput="setHoldField(\'note\',this.value)"/>';
@@ -10533,7 +10600,7 @@ function renderHoldModal(){
   const holdConfirmDisabled = !student || (lateSessions.length>0 && f.grantMakeupCredits===null);
   html+='<div style="display:flex;gap:8px;margin-top:6px;justify-content:flex-end">'
     +'<button class="btn ghost" onclick="closeHoldForm()">Cancel</button>'
-    +'<button class="btn primary" '+(holdConfirmDisabled?'disabled':'')+' onclick="saveHold()">Place on hold</button>'
+    +'<button class="btn primary" '+(holdConfirmDisabled?'disabled':'')+' onclick="saveHold()">'+(f.editingHoldId? 'Save changes' : 'Place on hold')+'</button>'
   +'</div>';
 
   const holds=student? (student.holds||[]).slice().sort(function(a,b){ return toKey(b.start).localeCompare(toKey(a.start)); }) : [];
@@ -10541,7 +10608,7 @@ function renderHoldModal(){
     html+='<h3 style="margin-top:18px">Holds on file</h3><table><tr><th>Dates</th><th>Note</th><th></th></tr>'
       +holds.map(function(h){
         return '<tr><td>'+fmtShort(h.start)+'–'+fmtShort(h.end)+'</td><td class="small">'+(h.note||'—')+'</td>'
-          +'<td><button class="btn sm ghost" onclick="removeHold(\''+student.id+'\',\''+h.id+'\')">Remove</button></td></tr>';
+          +'<td style="white-space:nowrap">'+(h.id===f.editingHoldId? '<span class="small muted">Editing</span>' : '<button class="btn sm" onclick="openEditHoldForm(\''+student.id+'\',\''+h.id+'\')">Edit</button> <button class="btn sm ghost" onclick="removeHold(\''+student.id+'\',\''+h.id+'\')">Remove</button>')+'</td></tr>';
       }).join('')
       +'</table>';
   }
