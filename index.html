@@ -1496,19 +1496,26 @@ function studentTermBreakCredits(tb, studentId){
 // 21 Dec–3 Jan hold): a week where every Mon–Fri day inside the summer period is held doesn't add to
 // their summer allowance, so those weeks can't later come back as make-up credits. A part-week hold
 // changes nothing. Same rule as send-enrollment-request-email's summer note.
+// Dec 2026 (Giacomo's 29 Dec hold): days the centre is closed don't count — a hold covering every
+// OPEN day of a week (e.g. 29–30 Dec, with 28 and 31 Dec closed) takes the whole week.
+function summerWeekFullyHeld(tb, student, monday){
+  if(!student || !(student.holds||[]).length) return false;
+  const startKey=toKey(tb.startDate), endKey=toKey(tb.endDate);
+  let days=0, held=0;
+  for(let i=0;i<5;i++){
+    const d=addDays(monday,i), k=toKey(d);
+    if(k<startKey || k>endKey || isClosedDate(d)) continue;
+    days++;
+    if((student.holds||[]).some(function(h){ return toKey(h.start)<=k && k<=toKey(h.end); })) held++;
+  }
+  return days>0 && held===days;
+}
 function termBreakHeldWeeks(tb, student){
   if(!student || !(student.holds||[]).length) return 0;
   const startKey=toKey(tb.startDate), endKey=toKey(tb.endDate);
   let weeks=0;
   for(let m=getMonday(new Date(startKey)); toKey(m)<=endKey; m=addDays(m,7)){
-    let days=0, held=0;
-    for(let i=0;i<5;i++){
-      const d=addDays(m,i), k=toKey(d);
-      if(k<startKey || k>endKey) continue;
-      days++;
-      if((student.holds||[]).some(function(h){ return toKey(h.start)<=k && k<=toKey(h.end); })) held++;
-    }
-    if(days && held===days) weeks++;
+    if(summerWeekFullyHeld(tb, student, m)) weeks++;
   }
   return weeks;
 }
@@ -1522,7 +1529,11 @@ function studentTermBreakUsed(tb, studentId){
     // A summer session the parent cancelled still counts as used — they get a make-up credit for it
     // instead (Oct 2026); one front desk cancelled (or a closure) frees the allowance back up.
     return s.studentId===studentId && s.termBreak && (s.status!=='cancelled' || s.parentCancelled) && dk>=startKey && dk<=endKey;
-  }).length + summerHolidayCredits(tb, studentId).length; // public-holiday make-up credits count as used (Nov 2026)
+  }).length + summerHolidayCredits(tb, studentId).filter(function(c){
+    // public-holiday make-up credits count as used (Nov 2026) — except in a week a hold already
+    // took off the allowance, or that week would be counted against them twice (Dec 2026)
+    return !summerWeekFullyHeld(tb, findStudent(studentId), getMonday(c.issuedDate));
+  }).length;
 }
 function studentTermBreakRemaining(tb, studentId){
   return Math.max(0, studentTermBreakCredits(tb, studentId) - studentTermBreakUsed(tb, studentId));
@@ -6871,7 +6882,8 @@ function holdLateNoticeSummerSessions(student, startKey, endKey, noticeFrom){
     if(tbE<startKey || tbS>endKey) return;
     for(let m=getMonday(new Date(tbS)); toKey(m)<=tbE; m=addDays(m,7)){
       const days=[];
-      for(let i=0;i<5;i++){ const d=addDays(m,i), k=toKey(d); if(k>=tbS && k<=tbE) days.push(d); }
+      // Open days only (Dec 2026): closed days (public holidays etc.) neither need holding nor earn a credit.
+      for(let i=0;i<5;i++){ const d=addDays(m,i), k=toKey(d); if(k>=tbS && k<=tbE && !isClosedDate(d)) days.push(d); }
       if(!days.length) continue;
       const keys=days.map(toKey);
       const fullNow=keys.every(function(k){ return (k>=startKey && k<=endKey) || heldBefore(k); });
@@ -6879,7 +6891,9 @@ function holdLateNoticeSummerSessions(student, startKey, endKey, noticeFrom){
       const booked=sessions.filter(function(s){
         return s.studentId===student.id && s.termBreak && s.status==='scheduled' && keys.indexOf(toKey(s.date))!==-1;
       }).length;
-      const owed=Math.max(0, student.sessionsPerWeek-booked);
+      const mondayKey=toKey(m);
+      const holidayCr=credits.filter(function(c){ return c.studentId===student.id && isSummerHolidayCredit(c) && toKey(getMonday(c.issuedDate))===mondayKey; }).length;
+      const owed=Math.max(0, student.sessionsPerWeek-booked-holidayCr);
       if(!owed) continue;
       const plan=studentPlanOn(student.id, days[0]);
       const slots=[];
@@ -6907,7 +6921,10 @@ function holdLateNoticeSessions(studentId, startKey, endKey){
     // to an existing credit (s.creditId) always just gets that credit restored regardless of notice
     // (see applyHold's own `if(s.creditId)` branch above the `else if` this mirrors), so it's not
     // actually a "which way do you want to handle this" decision at all — nothing new to choose.
-    if(s.studentId!==studentId || s.status!=='scheduled' || s.creditId) return false;
+    // Back-dated holds (Dec 2026, per Allie): a past session already marked no-show inside the hold
+    // is asked about too — Yes turns it into an excused absence with a make-up credit.
+    if(s.studentId!==studentId || s.creditId) return false;
+    if(!(s.status==='scheduled' || isPastNoShow(s))) return false;
     const dk=toKey(s.date);
     return dk>=startKey && dk<=endKey && !monthNoticeOk(s.date);
   }).concat(holdLateNoticeSummerSessions(findStudent(studentId), startKey, endKey)); // whole summer weeks too (Dec 2026)
@@ -6955,12 +6972,31 @@ function applyHold(student, start, end, note, grantMakeupCredits, noticeFrom){
 // standing or one-off alike — so those Pod slots immediately show as available. A session paid
 // for with a make-up credit gets its credit restored (unless already past its own expiry),
 // same as any other cancelled make-up. Shared by placing a hold and editing one (Dec 2026).
+function isPastNoShow(s){ return s.status==='no-show' && toKey(s.date)<toKey(simNow()); }
 function holdSweep(student, startKey, endKey, grantMakeupCredits, noticeFrom){
   let cancelledCount=0, madeUpCount=0;
   sessions.forEach(function(s){
-    if(s.studentId!==student.id || s.status!=='scheduled') return;
+    if(s.studentId!==student.id) return;
     const dk=toKey(s.date);
     if(dk<startKey || dk>endKey) return;
+    // Back-dated hold (Dec 2026): a past no-show inside it becomes an excused absence with a
+    // make-up credit when front desk said Yes; otherwise it's left exactly as it was.
+    if(isPastNoShow(s) && !s.creditId){
+      if(!(grantMakeupCredits && !monthNoticeOk(s.date, noticeFrom))) return;
+      if(credits.some(function(c){ return c.source==='excused-absence' && c.studentId===student.id && toKey(c.issuedDate)===dk && c.note==='Missed during a late-notice hold — session on '+fmtShort(s.date); })) return;
+      s.status='excused';
+      dbWrite('marking a held session as excused', function(){ return supabaseClient.from('sessions').update({status:'excused'}).eq('id', s.id); });
+      const issued=s.date, expiry=addMonths(issued,3);
+      const c={id:newId()||('c'+(nextCreditId++)), studentId:student.id, issuedDate:issued, expiryDate:expiry, status:'available', redeemedSessionId:null, warningSent:false, source:'excused-absence', note:'Missed during a late-notice hold — session on '+fmtShort(s.date), minutes:sessionBaseMinutes(s), minutesUsed:0};
+      credits.push(c);
+      madeUpCount++;
+      dbWrite('issuing a make-up credit (back-dated hold)', function(){ return supabaseClient.from('credits').insert({
+        id:c.id, student_id:c.studentId, issued_date:toKey(c.issuedDate), expiry_date:toKey(c.expiryDate),
+        status:c.status, redeemed_session_id:null, warning_sent:false, source:c.source, note:c.note, minutes:c.minutes||null
+      }); });
+      return;
+    }
+    if(s.status!=='scheduled') return;
     s.status='cancelled';
     cancelledCount++;
     dbWrite('cancelling a session for a hold', function(){ return supabaseClient.from('sessions').update({status:'cancelled'}).eq('id', s.id); });
@@ -10635,12 +10671,12 @@ function renderHoldModal(){
     // Dec 2026, per Allie: "can you make it read nicer" — a short list, one line each, in plain words.
     const shortDate=function(d){ return d.toLocaleDateString('en-AU',{weekday:'short', day:'numeric', month:'short'}); };
     const lateItems=lateSessions.filter(function(s){ return !s.summerWeek; }).sort(function(a,b){ return toKey(a.date).localeCompare(toKey(b.date)); })
-      .map(function(s){ return shortDate(s.date)+', '+rangeLabel(s.start,s.duration); })
+      .map(function(s){ return shortDate(s.date)+', '+rangeLabel(s.start,s.duration)+(isPastNoShow(s)? ' <span class="muted">(already passed — marked no-show)</span>' : ''); })
       .concat(Object.keys(summerByWeek).sort().map(function(k){ const n=summerByWeek[k]; return n+' summer session'+(n===1?'':'s')+', week of '+new Date(k+'T00:00:00').toLocaleDateString('en-AU',{day:'numeric', month:'short'}); }));
     const n=lateSessions.length;
     html+='<div class="banner warn"><div><b>'+n+' session'+(n===1?'':'s')+' without a week’s notice</b> before the start of the month:'
       +'<ul style="margin:6px 0 6px 18px;padding:0">'+lateItems.map(function(t){ return '<li>'+t+'</li>'; }).join('')+'</ul>'
-      +'Should '+(n===1?'it':'they')+' become make-up credits?</div></div>';
+      +(n===1? 'Should it become a make-up credit?' : 'Should they become make-up credits?')+'</div></div>';
     html+='<label style="display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin-bottom:6px"><input type="radio" name="holdNoticeChoice" '+(f.grantMakeupCredits===true?'checked':'')+' onchange="setHoldMakeupChoice(true)" style="margin-top:3px"/> <span><b>Yes</b> — give a make-up credit for each one.</span></label>';
     html+='<label style="display:flex;gap:8px;align-items:flex-start;font-weight:normal;margin-bottom:6px"><input type="radio" name="holdNoticeChoice" '+(f.grantMakeupCredits===false?'checked':'')+' onchange="setHoldMakeupChoice(false)" style="margin-top:3px"/> <span><b>No</b> — notice was given another way and payments are being adjusted. Just cancel them.</span></label>';
   }
