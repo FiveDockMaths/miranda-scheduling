@@ -1455,11 +1455,9 @@ function parentCancelTermBreakSession(sessionId){
   if(!summerChangeOpen(toKey(sess.date))){ toast('Changes to '+fmtShort(sess.date)+' closed at 4pm the day before. Please contact the centre.', 6000); render(); return; }
   const pastCutoff = toKey(sess.date)===toKey(simNow()) && sameDayMakeUpCutoffPassed();
   const issued=sess.date, expiry=addMonths(issued,3);
-  if(!confirm('Cancel '+student.name+'\'s summer session on '+fmtLong(sess.date)+' at '+minToLabel(sess.start)+'?\n\n'
-    +'This still counts as one of '+student.name+'\'s summer sessions. '
-    +(pastCutoff
-      ? 'It\'s after the 10:00am same-day cutoff, so this cancellation will NOT come with a make-up credit.'
-      : 'You\'ll get a make-up credit valid until '+fmtShort(expiry)+'.'))) return;
+  if(!confirm(pastCutoff
+    ? '⚠ Too late for a make-up credit\n\nIt\'s after 10:00am on the day of '+student.name+'\'s summer session ('+fmtLong(sess.date)+' at '+minToLabel(sess.start)+'), so a make-up credit can\'t be given for it.\n\nDo you still want to cancel this session? (No make-up credit will be issued, and it still counts as one of '+student.name+'\'s summer sessions.)'
+    : 'Cancel '+student.name+'\'s summer session on '+fmtLong(sess.date)+' at '+minToLabel(sess.start)+' and get a make-up credit?\n\nThe credit is valid until '+fmtShort(expiry)+'. This still counts as one of '+student.name+'\'s summer sessions.')) return;
   sess.status='cancelled';
   sess.parentCancelled=true;
   dbWrite('cancelling a summer-hours session (parent)', function(){ return supabaseClient.from('sessions').update({status:'cancelled', parent_cancelled:true}).eq('id', sess.id); });
@@ -2055,6 +2053,7 @@ var state={
   termBreakEditForm:null, // Edit time on a booked summer session (Nov 2026)
   quickMoveForm:null,
   parentBookingCreditId:null,
+  parentRescheduleSessionId:null, // session whose "Reschedule" picker is open (Dec 2026)
   newStudentForm:null,
   newInstructorForm:null,
   recurringForm:null,
@@ -3839,7 +3838,7 @@ function applyPromotions(){
 }
 
 /* ---------- actions ---------- */
-function setRole(r){ state.role=r; state.booking=null; state.parentBookingCreditId=null; render(); }
+function setRole(r){ state.role=r; state.booking=null; state.parentBookingCreditId=null; state.parentRescheduleSessionId=null; render(); }
 
 function advanceClock(days){
   state.offsetDays += days;
@@ -4322,10 +4321,11 @@ function parentCancelSession(sessionId){
   const pastCutoff = toKey(sess.date)===toKey(now) && sameDayMakeUpCutoffPassed();
   const student=findStudent(sess.studentId);
   const issued=sess.date, expiry=addMonths(issued,3);
-  const confirmMsg = 'Cancel '+student.name+'\'s session?\n'+fmtLong(sess.date)+' at '+minToLabel(sess.start)+'\n\nThis will cancel this session only. '+student.name+'\'s regular session time will remain unchanged. '
-    + (pastCutoff
-      ? 'It\'s after the 10:00am same-day cutoff, so this cancellation will NOT come with a make-up credit.'
-      : 'You\'ll get a make-up credit valid until '+fmtShort(expiry)+'.');
+  // Dec 2026, per Allie: the button now reads "Get make-up credit"; past the cutoff it warns first.
+  const when=fmtLong(sess.date)+' at '+minToLabel(sess.start);
+  const confirmMsg = pastCutoff
+    ? '⚠ Too late for a make-up credit\n\nIt\'s after 10:00am on the day of '+student.name+'\'s session ('+when+'), so a make-up credit can\'t be given for it.\n\nDo you still want to cancel this session? (No make-up credit will be issued.)'
+    : 'Cancel '+student.name+'\'s session on '+when+' and get a make-up credit?\n\nThe credit is valid until '+fmtShort(expiry)+' — use it to book another time whenever suits. '+student.name+'\'s regular session time stays the same.';
   if(!confirm(confirmMsg)) return;
   returnTopUpLocally(sess); // +30 minutes back on the credit (the database does the same, Oct 2026)
   sess.status='cancelled';
@@ -4342,6 +4342,52 @@ function parentCancelSession(sessionId){
     status:c.status, redeemed_session_id:c.redeemedSessionId, warning_sent:c.warningSent, source:c.source, note:c.note, minutes:c.minutes||null
   }); });
   toast('Session cancelled — a make-up credit was added, valid until '+fmtShort(expiry)+'.');
+}
+
+// "Reschedule" (Dec 2026, per Allie: "so they can cancel and rebook in one go"). Opens the make-up
+// time picker under the session; nothing changes until a new time is picked. Picking one cancels
+// the old session, issues its make-up credit and books the new time with that credit — the same
+// records a cancel + "Book a make-up" would make, just in one step. Not offered after the 10am
+// same-day cutoff, since no credit would be issued to rebook with.
+function openReschedule(sessionId){
+  const sess=findSession(sessionId);
+  if(!sess || sess.status!=='scheduled') return;
+  if(toKey(sess.date)===toKey(simNow()) && sameDayMakeUpCutoffPassed()){
+    alert('⚠ Too late to reschedule\n\nIt\'s after 10:00am on the day of this session, so it can\'t be moved and a make-up credit can\'t be given for it. Please contact the centre if you need help.');
+    return;
+  }
+  state.parentRescheduleSessionId=sessionId; state.parentBookingCreditId=null; state.parentBookingWeek=0; render();
+}
+function closeReschedule(){ state.parentRescheduleSessionId=null; render(); }
+function rescheduleToSlot(sessionId, dateKey, start, duration, podId, instructorId, online){
+  const old=findSession(sessionId);
+  if(!old || old.status!=='scheduled'){ state.parentRescheduleSessionId=null; render(); return; }
+  if(toKey(old.date)===toKey(simNow()) && sameDayMakeUpCutoffPassed()){ state.parentRescheduleSessionId=null; toast('It\'s now past 10:00am on the day of this session, so it can no longer be rescheduled.', 6000); return; }
+  if(!ratioHasRoom(dateKey, Number(start), Number(duration), !!online)){ toast('That time just filled up — pick another time.'); return; }
+  const issued=old.date, expiry=addMonths(issued,3);
+  returnTopUpLocally(old);
+  old.status='cancelled'; old.parentCancelled=true;
+  const c={id:newId()||('c'+(nextCreditId++)), studentId:old.studentId, issuedDate:issued, expiryDate:expiry, status:'available', redeemedSessionId:null, warningSent:false, source:'parent-cancel', note:'Rescheduled', minutes:sessionBaseMinutes(old), minutesUsed:0};
+  credits.push(c);
+  const sess={id:newId()||('sess'+(nextSessionId++)), studentId:old.studentId, podId: online? null : (podId||null), instructorId:instructorId||null, instructorId2:null, handoff:null, online:!!online, date:new Date(dateKey), start:Number(start), duration:Number(duration), status:'scheduled', bookedBy:'parent', creditId:c.id};
+  sessions.push(sess);
+  c.status='redeemed'; c.redeemedSessionId=sess.id;
+  // One ordered chain, each step only after the last succeeds: cancel old → add credit → add new
+  // session → mark the credit used (credits.redeemed_session_id needs the new session to exist).
+  dbWrite('rescheduling a session', function(){
+    return supabaseClient.from('sessions').update({status:'cancelled', parent_cancelled:true}).eq('id', old.id).then(function(r){
+      if(r.error) return r;
+      return supabaseClient.from('credits').insert({id:c.id, student_id:c.studentId, issued_date:toKey(c.issuedDate), expiry_date:toKey(c.expiryDate), status:'available', redeemed_session_id:null, warning_sent:false, source:c.source, note:c.note, minutes:c.minutes||null});
+    }).then(function(r){
+      if(r.error) return r;
+      return supabaseClient.from('sessions').insert({id:sess.id, student_id:sess.studentId, pod_id:sess.podId, instructor_id:sess.instructorId, instructor_id_2:null, handoff_min:null, online:sess.online, the_date:toKey(sess.date), start_min:sess.start, duration:sess.duration, status:sess.status, booked_by:sess.bookedBy, credit_id:sess.creditId});
+    }).then(function(r){
+      if(r.error) return r;
+      return supabaseClient.from('credits').update({status:'redeemed', redeemed_session_id:sess.id}).eq('id', c.id);
+    });
+  });
+  state.parentRescheduleSessionId=null;
+  toast('Rescheduled — '+findStudent(old.studentId).name+'\'s session on '+fmtShort(old.date)+' has moved to '+fmtShort(sess.date)+', '+rangeLabel(sess.start,sess.duration)+(sess.online? ' (Online).' : '.'), 6000);
 }
 function toggleViewAllSessions(sid){
   state.parentViewAllSessions = state.parentViewAllSessions || {};
@@ -5234,7 +5280,7 @@ function quickInstructorLogin(email){ instructorLoginSubmit(email); }
 function startBookMakeUp(creditId){
   const c=findCredit(creditId);
   if(c && creditPartlyUsed(c)){ toast('This make-up credit has been partly used for extra 30-minute top-ups — the remaining '+creditMinutesLeft(c)+' min can be added onto upcoming sessions instead.', 7000); return; }
-  state.parentBookingCreditId=creditId; state.parentBookingWeek=0; render();
+  state.parentBookingCreditId=creditId; state.parentRescheduleSessionId=null; state.parentBookingWeek=0; render();
 }
 function cancelBookMakeUp(){ state.parentBookingCreditId=null; render(); }
 
@@ -5255,7 +5301,7 @@ function sameDayMakeUpCutoffPassed(){ return nowMinutesOfDay()>=MAKEUP_SAME_DAY_
 // when no Pod fits.
 // weekOff (Oct 2026, per Allie: "my parents want to be able to book further into the future") —
 // which Mon–Fri week to search, 0 = this week, any week up to the credit's expiry.
-function openSlotsForCredit(credit, weekOff){
+function openSlotsForCredit(credit, weekOff, excludeSessionId){
   // Parents choose a date + time only — never which Pod or instructor, and never a duration
   // (that's fixed to the student's usual session length). The system auto-assigns a specific
   // qualified, available, under-capacity Pod (or, failing that, an available Online instructor)
@@ -5279,7 +5325,8 @@ function openSlotsForCredit(credit, weekOff){
       const weekday=WEEKDAY_KEYS[i];
       const dateKey=toKey(date);
       possibleStarts(duration).forEach(function(start){
-        if(studentOverlapClash(student.id, dateKey, start, duration, null)) return;
+        if(studentOverlapClash(student.id, dateKey, start, duration, excludeSessionId||null)) return;
+        if(excludeSessionId){ const cur=findSession(excludeSessionId); if(cur && toKey(cur.date)===dateKey && cur.start===start) return; } // rescheduling: not its own current time
         // Centre-wide ratio decides (Oct 2026, see ratioDay): room in person → a Pod if one fits,
         // otherwise Unassigned for front desk to seat; else room online → Online.
         if(ratioHasRoom(dateKey, start, duration, false)){
@@ -12357,7 +12404,7 @@ function renderParent(){
         return '<div class="session-row">'
           +'<div class="session-date-chip"><div class="sd-day">'+s.date.toLocaleDateString('en-AU',{weekday:'short'})+'</div><div class="sd-num">'+s.date.getDate()+'</div></div>'
           +'<div class="session-main"><b>'+rangeLabel(s.start,s.duration)+'</b>'+topUpBadgeHtml(s)+'<div class="small muted">'+(s.online?'Online':(pod?pod.name:'—'))+' · '+(instr?instr.name:'Unassigned')+'</div>'
-            +(noMakeUpToday? '<div class="small" style="color:var(--danger)">Past 10am — cancelling now won\'t include a make-up credit</div>' : '')
+            +(noMakeUpToday? '<div class="small" style="color:var(--danger)">Past 10am — too late to reschedule or get a make-up credit</div>' : '')
             // +30 top-up (Oct 2026): offered only when this child has make-up time that could cover it.
             +(canManage && s.extraMin? '<div class="small"><a href="#" onclick="removeTopUp(\''+s.id+'\');return false;">Remove the extra 30 min</a></div>' : '')
           +'</div>'
@@ -12366,8 +12413,16 @@ function renderParent(){
           +(!canManage? '' : (s.termBreak && !summerChangeOpen(toKey(s.date)))
             ? '<span class="small muted" title="'+SUMMER_CUTOFF_NOTE+' Contact the centre to change it.">Locked</span>' // 4pm-day-before cutoff (Nov 2026)
             : (s.termBreak? '<button class="btn sm ghost" onclick="openTermBreakEditForm(\''+s.id+'\')">Edit time</button> ' : '') // Nov 2026
-              +'<button class="btn sm ghost" onclick="'+(s.termBreak? 'parentCancelTermBreakSession' : 'parentCancelSession')+'(\''+s.id+'\')">Cancel</button>')
-        +'</div>';
+              // Dec 2026, per Allie: "Reschedule" (cancel + rebook in one go) and "Get make-up
+              // credit" in place of a bare "Cancel". Summer sessions keep "Edit time" as their move.
+              +(s.termBreak? '' : '<button class="btn sm" onclick="openReschedule(\''+s.id+'\')">Reschedule</button> ')
+              +'<button class="btn sm ghost" onclick="'+(s.termBreak? 'parentCancelTermBreakSession' : 'parentCancelSession')+'(\''+s.id+'\')">Get make-up credit</button>')
+        +'</div>'
+        +(canManage && state.parentRescheduleSessionId===s.id
+          ? '<div class="card" style="margin:-4px 0 10px;padding:12px"><b>Pick a new time for '+fmtShort(s.date)+', '+rangeLabel(s.start,s.duration)+'</b>'
+            +'<div class="small muted">This session stays booked until you choose a new time.</div>'
+            +renderSlotPicker({id:'', studentId:s.studentId, expiryDate:addMonths(s.date,3)}, s.id)+'</div>'
+          : '');
       }).join('')+'</div>';
     }
 
@@ -12504,7 +12559,7 @@ function renderParentSummerTab(parent){
           +(!parentCanManage(s.studentId)? '' : !summerChangeOpen(toKey(s.date))
             ? '<span class="small muted" title="'+SUMMER_CUTOFF_NOTE+' Contact the centre to change it.">Locked</span>' // 4pm-day-before cutoff (Nov 2026)
             : '<button class="btn sm ghost" onclick="openTermBreakEditForm(\''+s.id+'\')">Edit time</button> ' // Nov 2026
-              +'<button class="btn sm ghost" onclick="parentCancelTermBreakSession(\''+s.id+'\')">Cancel</button>')
+              +'<button class="btn sm ghost" onclick="parentCancelTermBreakSession(\''+s.id+'\')">Get make-up credit</button>')
         +'</div>';
       }).join('')+'</div>';
     }
@@ -13033,12 +13088,15 @@ function renderParentCredit(c, student){
 // Allie: "my parents want to be able to book further into the future" — this used to show only the
 // first 10 open times across this week and next).
 function setParentBookingWeek(n){ state.parentBookingWeek=n; render(); }
-function renderSlotPicker(credit){
+// rescheduleSessionId (Dec 2026, per Allie): the same picker, used by a session's "Reschedule"
+// button — `credit` is then a stand-in ({studentId, expiryDate}) and picking a time calls
+// rescheduleToSlot instead of bookSlot.
+function renderSlotPicker(credit, rescheduleSessionId){
   // Capped at HORIZON_WEEKS: regular sessions are only booked that far ahead, so later weeks would
   // look emptier than they really are.
   const lastWeek=Math.min(HORIZON_WEEKS-1, Math.max(0, Math.round((getMonday(credit.expiryDate)-getMonday(simNow()))/(7*86400000))));
   const week=Math.min(Math.max(0, state.parentBookingWeek||0), lastWeek);
-  const opts=openSlotsForCredit(credit, week);
+  const opts=openSlotsForCredit(credit, week, rescheduleSessionId);
   const monday=addDays(getMonday(simNow()), week*7);
   let html='<div style="margin-top:10px"><div class="small muted" style="margin-bottom:6px">Open times only — you won\'t see who else is booked, or which instructor works which day. Use Later › to look further ahead.</div>';
   html+='<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">'
@@ -13054,11 +13112,17 @@ function renderSlotPicker(credit){
     byDay[k].forEach(function(o){
       // An Online option's podId is a real null — pass '' through the onclick (never the string
       // "null") and let the trailing `true` tell bookSlot to stamp the session as Online.
-      html+='<button class="btn sm '+(o.online?'ghost':'primary')+'" title="Book '+rangeLabel(o.start,o.duration)+(o.online?' (Online)':'')+'" onclick="if(confirm(\'Book a make-up on '+fmtShort(o.date)+', '+rangeLabel(o.start,o.duration)+(o.online?' (Online)':'')+'?\')) bookSlot(\''+credit.id+'\',\''+toKey(o.date)+'\','+o.start+','+o.duration+',\''+(o.online? '' : (o.podId||''))+'\',\''+(o.instructorId||'')+'\','+(!!o.online)+')">'+minToLabel(o.start)+(o.online?' · Online':'')+'</button>';
+      const args='\''+toKey(o.date)+'\','+o.start+','+o.duration+',\''+(o.online? '' : (o.podId||''))+'\',\''+(o.instructorId||'')+'\','+(!!o.online);
+      const when=fmtShort(o.date)+', '+rangeLabel(o.start,o.duration)+(o.online?' (Online)':'');
+      html+='<button class="btn sm '+(o.online?'ghost':'primary')+'" title="Book '+rangeLabel(o.start,o.duration)+(o.online?' (Online)':'')+'" onclick="'
+        +(rescheduleSessionId
+          ? 'if(confirm(\'Move this session to '+when+'?\')) rescheduleToSlot(\''+rescheduleSessionId+'\','+args+')'
+          : 'if(confirm(\'Book a make-up on '+when+'?\')) bookSlot(\''+credit.id+'\','+args+')')
+        +'">'+minToLabel(o.start)+(o.online?' · Online':'')+'</button>';
     });
     html+='</div>';
   });
-  html+='<div style="margin-top:10px"><button class="btn sm ghost" onclick="cancelBookMakeUp()">Back</button></div></div>';
+  html+='<div style="margin-top:10px"><button class="btn sm ghost" onclick="'+(rescheduleSessionId? 'closeReschedule()' : 'cancelBookMakeUp()')+'">Back</button></div></div>';
   return html;
 }
 
